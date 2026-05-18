@@ -9,6 +9,8 @@ IR_PIN = Pin(15, Pin.IN, Pin.PULL_UP)
 led_green = Pin("LED", Pin.OUT)
 led_red = Pin(10, Pin.OUT, value=1)
 
+sound_sensor = ADC(Pin(28))
+
 buzzer = PWM(Pin(12))
 potentiometer = ADC(27)
 button_blue = Pin(3, Pin.IN, Pin.PULL_UP)
@@ -24,6 +26,9 @@ IR_BTN_0_HOME = 22
 IR_BTN_NEXT = 64
 IR_BTN_PREV = 68
 
+MAZE_UP, MAZE_DOWN = 24, 82
+MAZE_LEFT, MAZE_RIGHT = 8, 90
+
 NAVIGATION_CODES = [IR_BTN_1, IR_BTN_2, IR_BTN_3, IR_BTN_0_HOME, IR_BTN_NEXT, IR_BTN_PREV]
 DEBOUNCE_DELAY_MS = 200
 
@@ -33,6 +38,9 @@ last_navigation_time_ms = 0
 rendered_system_mode = -1
 
 oled_lock = asyncio.Lock()
+
+def clamp(n, minn, maxn):
+    return max(min(maxn, n), minn)
 
 def sync_read_ir_key():
     if IR_PIN.value() == 0:
@@ -80,30 +88,43 @@ def sync_read_ir_key():
 
 async def controller_handler():
     global active_system_mode, pending_lab_command, last_navigation_time_ms
+    
+    GLOBAL_NAV = [IR_BTN_0_HOME, IR_BTN_NEXT, IR_BTN_PREV]
+    MODE_SELECT = [IR_BTN_1, IR_BTN_2, IR_BTN_3]
+
     while True:
         received_ir_code = sync_read_ir_key()
 
         if received_ir_code is not None:
             current_time_ms = utime.ticks_ms()
             
-            if received_ir_code in NAVIGATION_CODES:
+            if received_ir_code in GLOBAL_NAV:
                 if utime.ticks_diff(current_time_ms, last_navigation_time_ms) > DEBOUNCE_DELAY_MS:
                     last_navigation_time_ms = current_time_ms
                     
-                    if received_ir_code == IR_BTN_1:
-                        active_system_mode = 1
-                    elif received_ir_code == IR_BTN_2:
-                        active_system_mode = 2
-                    elif received_ir_code == IR_BTN_3:
-                        active_system_mode = 3
-                    elif received_ir_code == IR_BTN_0_HOME:
+                    if received_ir_code == IR_BTN_0_HOME:
                         active_system_mode = 0
                     elif received_ir_code == IR_BTN_NEXT:
                         active_system_mode = 1 if (active_system_mode >= TOTAL_LABS or active_system_mode == 0) else active_system_mode + 1
                     elif received_ir_code == IR_BTN_PREV:
                         active_system_mode = TOTAL_LABS if (active_system_mode <= 1) else active_system_mode - 1
                     
-                    pending_lab_command = None 
+                    pending_lab_command = None
+
+            elif received_ir_code in MODE_SELECT:
+                if active_system_mode == 0:
+                    if utime.ticks_diff(current_time_ms, last_navigation_time_ms) > DEBOUNCE_DELAY_MS:
+                        last_navigation_time_ms = current_time_ms
+                        if received_ir_code == IR_BTN_1:
+                            active_system_mode = 1
+                        elif received_ir_code == IR_BTN_2:
+                            active_system_mode = 2
+                        elif received_ir_code == IR_BTN_3:
+                            active_system_mode = 3
+                        pending_lab_command = None
+                else:
+                    pending_lab_command = received_ir_code
+
             else:
                 pending_lab_command = received_ir_code
         
@@ -167,7 +188,7 @@ async def mode_1():
             note_index = 0
             await asyncio.sleep_ms(10)
 
-async def lab_2():
+async def mode_2():
     global active_system_mode, rendered_system_mode, pending_lab_command
     
     is_measuring = True
@@ -209,7 +230,7 @@ async def lab_2():
                 
                 async with oled_lock:
                     oled.fill(BLACK)
-                    oled.text("mode 2: LIGHT", 5, 5, WHITE)
+                    oled.text("mode 2: LIGHT", 5, 10, WHITE)
                     oled.text(f"light: {brightness:.1f}%", 5, 30, WHITE)
                     oled.text(f"limit: {pot_percent:.1f}%", 5, 45, WHITE)
                     
@@ -238,19 +259,92 @@ async def lab_2():
             is_measuring = True
             await asyncio.sleep_ms(10)
 
-async def lab_3():
-    global active_system_mode, rendered_system_mode
+async def mode_3():
+    global active_system_mode, rendered_system_mode, pending_lab_command
+    
+    BLOCK_SIZE = 7
+    PLAYER_SIZE = 3
+    Y_OFFSET = 15
+    
+    layout = [
+        [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+        [1,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1],
+        [1,0,1,0,1,0,1,1,1,1,1,1,1,1,0,1],
+        [1,0,1,0,0,0,0,0,0,0,0,0,0,1,0,1],
+        [1,0,1,1,1,1,1,1,1,1,1,1,0,1,0,1],
+        [1,0,0,0,0,0,0,0,0,0,0,1,0,1,0,1],
+        [1,1,1,1,1,1,1,1,1,1,0,1,0,1,0,1],
+        [1,0,0,0,0,0,0,0,0,1,0,0,0,1,0,1],
+        [1,0,1,1,1,1,1,1,0,1,1,1,1,1,0,1],
+        [1,0,1,0,0,0,0,1,0,0,0,0,0,0,0,1],
+        [1,0,1,0,1,1,0,1,1,1,1,1,1,1,1,1],
+        [1,0,0,0,1,0,0,0,0,0,0,0,0,0,0,1],
+        [1,1,1,1,1,0,1,1,1,1,1,1,1,1,0,1],
+        [1,0,0,0,0,0,1,0,0,0,0,0,0,0,0,1],
+        [1,0,1,1,1,1,1,0,1,1,1,1,1,1,2,1],
+        [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+    ]
+    
+    px, py = 1, 1 
+    force_redraw = True
+
     while True:
         if active_system_mode == 3:
-            if rendered_system_mode != 3:
+            if pending_lab_command is not None:
+                new_x, new_y = px, py
+                if pending_lab_command == MAZE_UP:
+                    new_y -= 1
+                elif pending_lab_command == MAZE_DOWN:
+                    new_y += 1
+                elif pending_lab_command == MAZE_LEFT:
+                    new_x -= 1
+                elif pending_lab_command == MAZE_RIGHT:
+                    new_x += 1
+                
+                if layout[new_y][new_x] != 1:
+                    px, py = new_x, new_y
+                    force_redraw = True
+                pending_lab_command = None
+
+            if force_redraw or rendered_system_mode != 3:
                 async with oled_lock:
                     oled.fill(BLACK)
-                    oled.text("lab3", 5, 20, WHITE)
-                    oled.text("Press Next/Prev", 5, 60, WHITE)
-                    oled.text("or 0 to Menu", 5, 80, WHITE)
+                    oled.text("mode 3: MAZE", 15, 2, WHITE)
+                    
+                    for r in range(16):
+                        for c in range(16):
+                            cell = layout[r][c]
+                            x_pos = c * BLOCK_SIZE + 8
+                            y_pos = r * BLOCK_SIZE + Y_OFFSET
+                            
+                            if cell == 1:
+                                oled.fill_rect(x_pos, y_pos, BLOCK_SIZE, BLOCK_SIZE, WHITE)
+                            elif cell == 2:
+                                oled.line(x_pos, y_pos, x_pos+BLOCK_SIZE, y_pos+BLOCK_SIZE, WHITE)
+                                oled.line(x_pos+BLOCK_SIZE, y_pos, x_pos, y_pos+BLOCK_SIZE, WHITE)
+                    
+                    draw_x = px * BLOCK_SIZE + 8 + 2
+                    draw_y = py * BLOCK_SIZE + Y_OFFSET + 2
+                    oled.rect(draw_x, draw_y, PLAYER_SIZE, PLAYER_SIZE, WHITE)
                     oled.show()
+                
                 rendered_system_mode = 3
-        await asyncio.sleep_ms(10)
+                force_redraw = False
+                
+                if layout[py][px] == 2:
+                    async with oled_lock:
+                        oled.fill(BLACK)
+                        oled.text("COMPLETE!", 35, 60, WHITE)
+                        oled.show()
+                    await asyncio.sleep(2)
+                    px, py = 1, 1
+                    force_redraw = True
+
+            await asyncio.sleep_ms(20)
+        else:
+            px, py = 1, 1 
+            force_redraw = True
+            await asyncio.sleep_ms(100)
 
 async def main_menu():
     global active_system_mode, rendered_system_mode
@@ -263,9 +357,9 @@ async def main_menu():
                     oled.fill(BLACK)
                     oled.text("0) MAIN MENU", 10, 10, WHITE)
                     oled.text("1) mode 1", 10, 40, WHITE)
-                    oled.text("2) lab2", 10, 60, WHITE)
-                    oled.text("3) lab3", 10, 80, WHITE)
-                    oled.text("press number", 5, 110, WHITE)
+                    oled.text("2) mode 2", 10, 60, WHITE)
+                    oled.text("3) mode 3", 10, 80, WHITE)
+                    oled.text("press number _", 5, 110, WHITE)
                     oled.show()
                 
                 rendered_system_mode = 0
@@ -277,8 +371,8 @@ async def main():
         controller_handler(),
         main_menu(),
         mode_1(),
-        lab_2(),
-        lab_3()
+        mode_2(),
+        mode_3()
     )
 
 try:
