@@ -10,116 +10,147 @@ led_green = Pin("LED", Pin.OUT)
 led_red = Pin(10, Pin.OUT)
 
 WHITE, BLACK = 15, 0
-current_mode = 0  
-TOTAL_LABS = 3    
-last_command = None
+TOTAL_LABS = 3
 
-old_mode = -1 
-last_mode_switch = 0 
+IR_BTN_1 = 12
+IR_BTN_2 = 24
+IR_BTN_3 = 94
+IR_BTN_0_HOME = 22
+IR_BTN_NEXT = 64
+IR_BTN_PREV = 68
+
+NAVIGATION_CODES = [IR_BTN_1, IR_BTN_2, IR_BTN_3, IR_BTN_0_HOME, IR_BTN_NEXT, IR_BTN_PREV]
+DEBOUNCE_DELAY_MS = 200
+
+active_system_mode = 0
+pending_lab_command = None
+last_navigation_time_ms = 0
+rendered_system_mode = -1
 
 oled_lock = asyncio.Lock()
 
-def sync_get_key():
+def sync_read_ir_key():
     if IR_PIN.value() == 0:
-        count = 0
-        while IR_PIN.value() == 0 and count < 150:
-            count += 1; utime.sleep_us(100)
-        count = 0
-        while IR_PIN.value() == 1 and count < 60:
-            count += 1; utime.sleep_us(100)
-        if count < 15:
+        lead_low_duration = 0
+        while IR_PIN.value() == 0 and lead_low_duration < 150:
+            lead_low_duration += 1
+            utime.sleep_us(100)
+        
+        lead_high_duration = 0
+        while IR_PIN.value() == 1 and lead_high_duration < 60:
+            lead_high_duration += 1
+            utime.sleep_us(100)
+        
+        if lead_high_duration < 15:
             return None
         
-        data = [0, 0, 0, 0]
-        for i in range(32):
-            bc = 0
-            while IR_PIN.value() == 0 and bc < 25:
-                bc += 1; utime.sleep_us(100)
-            bc = 0
-            while IR_PIN.value() == 1 and bc < 45:
-                bc += 1; utime.sleep_us(100)
-            if bc > 10:
-                data[i // 8] |= 1 << (i % 8)
-        return data[2] if data[0] + data[1] == 0xFF else None
+        decoded_bytes = [0, 0, 0, 0]
+
+        for bit_index in range(32):
+            bit_low_duration = 0
+            while IR_PIN.value() == 0 and bit_low_duration < 25:
+                bit_low_duration += 1
+                utime.sleep_us(100)
+            
+            bit_high_duration = 0
+            while IR_PIN.value() == 1 and bit_high_duration < 45:
+                bit_high_duration += 1
+                utime.sleep_us(100)
+            
+            if bit_high_duration > 10:
+                byte_index = bit_index // 8
+                bit_position = bit_index % 8
+                decoded_bytes[byte_index] |= 1 << bit_position
+            
+        address = decoded_bytes[0]
+        inverted_address = decoded_bytes[1]
+        command = decoded_bytes[2]
+
+        if address + inverted_address == 0xFF:
+            return command
+        else:
+            return None
+
     return None
 
-async def input_handler():
-    global current_mode, last_command, last_mode_switch
+async def controller_handler():
+    global active_system_mode, pending_lab_command, last_navigation_time_ms
     while True:
-        key = sync_get_key()
-        if key is not None:
-            now = utime.ticks_ms()
+        received_ir_code = sync_read_ir_key()
+
+        if received_ir_code is not None:
+            current_time_ms = utime.ticks_ms()
             
-            if key in [12, 24, 94, 22, 64, 68]:
-                if utime.ticks_diff(now, last_mode_switch) > 200:
-                    last_mode_switch = now
+            if received_ir_code in NAVIGATION_CODES:
+                if utime.ticks_diff(current_time_ms, last_navigation_time_ms) > DEBOUNCE_DELAY_MS:
+                    last_navigation_time_ms = current_time_ms
                     
-                    if key == 12:
-                        current_mode = 1
-                    elif key == 24:
-                        current_mode = 2
-                    elif key == 94:
-                        current_mode = 3
-                    elif key == 22:
-                        current_mode = 0
-                    elif key == 64:
-                        current_mode = 1 if (current_mode >= TOTAL_LABS or current_mode == 0) else current_mode + 1
-                    elif key == 68:
-                        current_mode = TOTAL_LABS if (current_mode <= 1) else current_mode - 1
+                    if received_ir_code == IR_BTN_1:
+                        active_system_mode = 1
+                    elif received_ir_code == IR_BTN_2:
+                        active_system_mode = 2
+                    elif received_ir_code == IR_BTN_3:
+                        active_system_mode = 3
+                    elif received_ir_code == IR_BTN_0_HOME:
+                        active_system_mode = 0
+                    elif received_ir_code == IR_BTN_NEXT:
+                        active_system_mode = 1 if (active_system_mode >= TOTAL_LABS or active_system_mode == 0) else active_system_mode + 1
+                    elif received_ir_code == IR_BTN_PREV:
+                        active_system_mode = TOTAL_LABS if (active_system_mode <= 1) else active_system_mode - 1
                     
-                    last_command = None 
+                    pending_lab_command = None 
             else:
-                last_command = key
+                pending_lab_command = received_ir_code
         
         await asyncio.sleep_ms(5)
 
 async def lab_1():
-    global old_mode
+    global active_system_mode, rendered_system_mode
     while True:
-        if current_mode == 1:
-            if old_mode != 1: 
+        if active_system_mode == 1:
+            if rendered_system_mode != 1: 
                 async with oled_lock:
                     oled.fill(BLACK)
                     oled.text("lab1", 5, 20, WHITE)
                     oled.text("Press Next/Prev", 5, 60, WHITE)
                     oled.text("or 0 to Menu", 5, 80, WHITE)
                     oled.show()
-                old_mode = 1
+                rendered_system_mode = 1
         await asyncio.sleep_ms(10)
 
 async def lab_2():
-    global old_mode
+    global active_system_mode, rendered_system_mode
     while True:
-        if current_mode == 2:
-            if old_mode != 2:
+        if active_system_mode == 2:
+            if rendered_system_mode != 2:
                 async with oled_lock:
                     oled.fill(BLACK)
                     oled.text("lab2", 5, 20, WHITE)
                     oled.text("Press Next/Prev", 5, 60, WHITE)
                     oled.text("or 0 to Menu", 5, 80, WHITE)
                     oled.show()
-                old_mode = 2
+                rendered_system_mode = 2
         await asyncio.sleep_ms(10)
 
 async def lab_3():
-    global old_mode
+    global active_system_mode, rendered_system_mode
     while True:
-        if current_mode == 3:
-            if old_mode != 3:
+        if active_system_mode == 3:
+            if rendered_system_mode != 3:
                 async with oled_lock:
                     oled.fill(BLACK)
                     oled.text("lab3", 5, 20, WHITE)
                     oled.text("Press Next/Prev", 5, 60, WHITE)
                     oled.text("or 0 to Menu", 5, 80, WHITE)
                     oled.show()
-                old_mode = 3
+                rendered_system_mode = 3
         await asyncio.sleep_ms(10)
 
 async def main_menu():
-    global old_mode
+    global active_system_mode, rendered_system_mode
     while True:
-        if current_mode == 0:
-            if old_mode != 0:
+        if active_system_mode == 0:
+            if rendered_system_mode != 0:
                 led_green.off()
                 led_red.off()
                 async with oled_lock:
@@ -130,14 +161,14 @@ async def main_menu():
                     oled.text("3) lab3", 10, 85, WHITE)
                     oled.text("press number", 5, 110, WHITE)
                     oled.show()
-                old_mode = 0
+                
+                rendered_system_mode = 0
         await asyncio.sleep_ms(10)
 
 async def main():
-    print("placeholder mode")
     await asyncio.sleep_ms(200)
     await asyncio.gather(
-        input_handler(),
+        controller_handler(),
         main_menu(),
         lab_1(),
         lab_2(),
@@ -147,4 +178,4 @@ async def main():
 try:
     asyncio.run(main())
 except KeyboardInterrupt:
-    print("stopped by user interrupt")
+    print("execution stopped by keyboard interrupt")
