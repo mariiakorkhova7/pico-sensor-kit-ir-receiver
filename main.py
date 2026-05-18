@@ -7,11 +7,12 @@ i2c = I2C(1, sda=Pin(6), scl=Pin(7), freq=400000)
 oled = OLED_1inch5(0x3d, i2c)
 IR_PIN = Pin(15, Pin.IN, Pin.PULL_UP)
 led_green = Pin("LED", Pin.OUT)
-led_red = Pin(10, Pin.OUT)
+led_red = Pin(10, Pin.OUT, value=1)
 
 buzzer = PWM(Pin(12))
 potentiometer = ADC(27)
 button_blue = Pin(3, Pin.IN, Pin.PULL_UP)
+photoresistor = ADC(Pin(26))
 
 WHITE, BLACK = 15, 0
 TOTAL_LABS = 3
@@ -108,7 +109,7 @@ async def controller_handler():
         
         await asyncio.sleep_ms(5)
 
-async def lab_1():
+async def mode_1():
     global active_system_mode, rendered_system_mode, pending_lab_command
     
     melody = [659, 587, 370, 415, 554, 494, 294, 330, 494, 440, 277, 330, 440]
@@ -167,18 +168,75 @@ async def lab_1():
             await asyncio.sleep_ms(10)
 
 async def lab_2():
-    global active_system_mode, rendered_system_mode
+    global active_system_mode, rendered_system_mode, pending_lab_command
+    
+    is_measuring = True
+    last_btn_state = 1
+    last_btn_press_time = 0
+    
     while True:
         if active_system_mode == 2:
-            if rendered_system_mode != 2:
+            current_time = utime.ticks_ms()
+            btn_state = button_blue.value()
+
+            if btn_state == 0 and last_btn_state == 1:
+                if utime.ticks_diff(current_time, last_btn_press_time) > 50:
+                    is_measuring = not is_measuring
+                    last_btn_press_time = current_time
+                    rendered_system_mode = -1 
+            last_btn_state = btn_state
+
+            if pending_lab_command is not None:
+                is_measuring = not is_measuring
+                pending_lab_command = None
+                rendered_system_mode = -1
+
+            if is_measuring:
+                photo_val = photoresistor.read_u16()
+                pot_val = potentiometer.read_u16()
+                
+                brightness = (photo_val / 65535) * 100
+                pot_percent = (pot_val / 65535) * 100
+                
+                if brightness < pot_percent:
+                    led_red.value(0)
+                else:
+                    led_red.value(1)
+                
+                width_bar = int(brightness * 1.25)
+                if width_bar < 1:
+                    width_bar = 1
+                
                 async with oled_lock:
                     oled.fill(BLACK)
-                    oled.text("lab2", 5, 20, WHITE)
-                    oled.text("Press Next/Prev", 5, 60, WHITE)
-                    oled.text("or 0 to Menu", 5, 80, WHITE)
+                    oled.text("mode 2: LIGHT", 5, 5, WHITE)
+                    oled.text(f"light: {brightness:.1f}%", 5, 30, WHITE)
+                    oled.text(f"limit: {pot_percent:.1f}%", 5, 45, WHITE)
+                    
+                    oled.rect(0, 60, 127, 30, WHITE)
+                    oled.fill_rect(1, 61, width_bar, 28, WHITE)
                     oled.show()
+                
                 rendered_system_mode = 2
-        await asyncio.sleep_ms(10)
+                for _ in range(25):
+                    if active_system_mode != 2 or pending_lab_command is not None:
+                        break
+                    await asyncio.sleep_ms(20) 
+            else:
+                led_red.value(1)
+                if rendered_system_mode != 200: 
+                    async with oled_lock:
+                        oled.fill(BLACK)
+                        oled.text("mode 2: LIGHT", 5, 5, WHITE)
+                        oled.text("PAUSED", 40, 40, WHITE)
+                        oled.text("press blue btn", 10, 60, WHITE)
+                        oled.show()
+                    rendered_system_mode = 200
+                await asyncio.sleep_ms(50)
+        else:
+            led_red.value(1)
+            is_measuring = True
+            await asyncio.sleep_ms(10)
 
 async def lab_3():
     global active_system_mode, rendered_system_mode
@@ -200,7 +258,7 @@ async def main_menu():
         if active_system_mode == 0:
             if rendered_system_mode != 0:
                 led_green.off()
-                led_red.off()
+                led_red.value(1)
                 async with oled_lock:
                     oled.fill(BLACK)
                     oled.text("0) MAIN MENU", 10, 10, WHITE)
@@ -218,7 +276,7 @@ async def main():
     await asyncio.gather(
         controller_handler(),
         main_menu(),
-        lab_1(),
+        mode_1(),
         lab_2(),
         lab_3()
     )
