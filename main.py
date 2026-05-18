@@ -1,5 +1,5 @@
 import uasyncio as asyncio
-from machine import Pin, I2C
+from machine import Pin, I2C, PWM, ADC
 import utime
 from OLED_1inch5 import OLED_1inch5
 
@@ -8,6 +8,10 @@ oled = OLED_1inch5(0x3d, i2c)
 IR_PIN = Pin(15, Pin.IN, Pin.PULL_UP)
 led_green = Pin("LED", Pin.OUT)
 led_red = Pin(10, Pin.OUT)
+
+buzzer = PWM(Pin(12))
+potentiometer = ADC(27)
+button_blue = Pin(3, Pin.IN, Pin.PULL_UP)
 
 WHITE, BLACK = 15, 0
 TOTAL_LABS = 3
@@ -105,18 +109,62 @@ async def controller_handler():
         await asyncio.sleep_ms(5)
 
 async def lab_1():
-    global active_system_mode, rendered_system_mode
+    global active_system_mode, rendered_system_mode, pending_lab_command
+    
+    melody = [659, 587, 370, 415, 554, 494, 294, 330, 494, 440, 277, 330, 440]
+    durations = [8, 8, 4, 4, 8, 8, 4, 4, 8, 8, 4, 4, 2]
+    
+    is_playing = False
+    note_index = 0
+    last_btn_state = 1
+    last_btn_press_time = 0
+
     while True:
         if active_system_mode == 1:
             if rendered_system_mode != 1: 
                 async with oled_lock:
                     oled.fill(BLACK)
-                    oled.text("lab1", 5, 20, WHITE)
-                    oled.text("Press Next/Prev", 5, 60, WHITE)
-                    oled.text("or 0 to Menu", 5, 80, WHITE)
+                    oled.text("mode 1: BUZZER", 5, 10, WHITE)
+                    oled.text("play music:", 5, 40, WHITE)
+                    oled.text("press blue btn", 5, 60, WHITE)
+                    oled.text("control volume:", 5, 90, WHITE)
+                    oled.text("use pot", 5, 110, WHITE)
                     oled.show()
                 rendered_system_mode = 1
-        await asyncio.sleep_ms(10)
+                buzzer.duty_u16(0)
+
+            current_time = utime.ticks_ms()
+            btn_state = button_blue.value()
+
+            if btn_state == 0 and last_btn_state == 1:
+                if utime.ticks_diff(current_time, last_btn_press_time) > 50:
+                    is_playing = not is_playing
+                    last_btn_press_time = current_time
+            last_btn_state = btn_state
+
+            if is_playing:
+                vol = potentiometer.read_u16() // 2
+                note_duration = 1000 // durations[note_index]
+
+                buzzer.freq(melody[note_index])
+                buzzer.duty_u16(vol)
+                
+                await asyncio.sleep_ms(note_duration)
+                buzzer.duty_u16(0)
+                await asyncio.sleep_ms(50)
+
+                note_index += 1
+
+                if note_index >= len(melody):
+                    note_index = 0
+            else:
+                buzzer.duty_u16(0)
+                await asyncio.sleep_ms(10)
+        else:
+            buzzer.duty_u16(0)
+            is_playing = False
+            note_index = 0
+            await asyncio.sleep_ms(10)
 
 async def lab_2():
     global active_system_mode, rendered_system_mode
@@ -155,10 +203,10 @@ async def main_menu():
                 led_red.off()
                 async with oled_lock:
                     oled.fill(BLACK)
-                    oled.text("MAIN MENU", 25, 10, WHITE)
-                    oled.text("1) lab1", 10, 45, WHITE)
-                    oled.text("2) lab2", 10, 65, WHITE)
-                    oled.text("3) lab3", 10, 85, WHITE)
+                    oled.text("0) MAIN MENU", 10, 10, WHITE)
+                    oled.text("1) mode 1", 10, 40, WHITE)
+                    oled.text("2) lab2", 10, 60, WHITE)
+                    oled.text("3) lab3", 10, 80, WHITE)
                     oled.text("press number", 5, 110, WHITE)
                     oled.show()
                 
